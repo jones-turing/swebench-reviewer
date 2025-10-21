@@ -99,6 +99,38 @@ button {
   margin-right: 5px;
 }
 
+:root {
+  color: #0f0f0f;
+  background-color: #f6f6f6;
+}
+
+html, body, #root {
+  min-height: 100%;
+}
+body {
+  background: inherit;
+  color: inherit;
+}
+
+html.dark {
+  color: #f6f6f6;
+  background-color: #2f2f2f;
+}
+
+html.dark a:hover {
+  color: #24c8db;
+}
+
+html.dark input,
+html.dark button {
+  color: #ffffff;
+  background-color: #0f0f0f98;
+}
+
+html.dark button:active {
+  background-color: #0f0f0f69;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color: #f6f6f6;

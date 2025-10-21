@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import MonacoEditor from '@monaco-editor/react';
+import { useVirtualizer } from "@tanstack/react-virtual"
 
 type ProcessingStage = "validating" | "downloading";
 type StageStatus = "pending" | "active" | "completed" | "error";
@@ -104,6 +105,11 @@ export default function ReportCheckerPage() {
   const [editableContents, setEditableContents] = useState<{[key in TabKey]?: string}>({});
   const [scrollPositions, setScrollPositions] = useState<{[key in TabKey]?: {scrollTop: number, scrollLeft: number}}>({});
   const editorRefs = useRef<{[key in TabKey]?: any}>({});
+
+  // Virtualization refs
+  const failToPassScrollRef = useRef<HTMLDivElement>(null);
+  const passToPassScrollRef = useRef<HTMLDivElement>(null);
+
   // COMMENTED OUT - AGENTIC FUNCTIONALITY
   // const [analysisTableData, setAnalysisTableData] = useState<AnalysisTableData[]>([]);
 
@@ -302,26 +308,47 @@ export default function ReportCheckerPage() {
     }
   };
 
-  // Filtered test arrays with sorting (errors first)
-  const filteredFailToPassTests = failToPassTests
-    .filter(test => test.toLowerCase().includes(failToPassFilter.toLowerCase()))
-    .sort((a, b) => {
-      const aHasError = hasAnyViolations(a, "f2p");
-      const bHasError = hasAnyViolations(b, "f2p");
-      if (aHasError && !bHasError) return -1;
-      if (!aHasError && bHasError) return 1;
-      return a.localeCompare(b);
-    });
-    
-  const filteredPassToPassTests = passToPassTests
-    .filter(test => test.toLowerCase().includes(passToPassFilter.toLowerCase()))
-    .sort((a, b) => {
-      const aHasError = hasAnyViolations(a, "p2p");
-      const bHasError = hasAnyViolations(b, "p2p");
-      if (aHasError && !bHasError) return -1;
-      if (!aHasError && bHasError) return 1;
-      return a.localeCompare(b);
-    });
+  // Memoized filtered test arrays with sorting (errors first)
+  const filteredFailToPassTests = useMemo(() => {
+    const lowerFilter = failToPassFilter.toLowerCase();
+    return failToPassTests
+      .filter(test => test.toLowerCase().includes(lowerFilter))
+      .sort((a, b) => {
+        const aHasError = hasAnyViolations(a, "f2p");
+        const bHasError = hasAnyViolations(b, "f2p");
+        if (aHasError && !bHasError) return -1;
+        if (!aHasError && bHasError) return 1;
+        return a.localeCompare(b);
+      });
+  }, [failToPassTests, failToPassFilter, analysisResult]);
+
+  const filteredPassToPassTests = useMemo(() => {
+    const lowerFilter = passToPassFilter.toLowerCase();
+    return passToPassTests
+      .filter(test => test.toLowerCase().includes(lowerFilter))
+      .sort((a, b) => {
+        const aHasError = hasAnyViolations(a, "p2p");
+        const bHasError = hasAnyViolations(b, "p2p");
+        if (aHasError && !bHasError) return -1;
+        if (!aHasError && bHasError) return 1;
+        return a.localeCompare(b);
+      });
+  }, [passToPassTests, passToPassFilter, analysisResult]);
+
+  // Virtualizers for efficient rendering
+  const failToPassVirtualizer = useVirtualizer({
+    count: filteredFailToPassTests.length,
+    getScrollElement: () => failToPassScrollRef.current,
+    estimateSize: () => 32,
+    overscan: 10,
+  });
+
+  const passToPassVirtualizer = useVirtualizer({
+    count: filteredPassToPassTests.length,
+    getScrollElement: () => passToPassScrollRef.current,
+    estimateSize: () => 32,
+    overscan: 10,
+  });
 
   // Reset selection indices when filters change
   useEffect(() => {
@@ -729,25 +756,19 @@ export default function ReportCheckerPage() {
   // Auto-scroll to selected item when selection changes
   useEffect(() => {
     if (activeMainTab !== "manual_checker") return;
-    
-    const scrollToSelectedItem = () => {
-      const selectedIndex = currentSelection === "fail_to_pass" ? selectedFailToPassIndex : selectedPassToPassIndex;
-      const elementId = `${currentSelection}-item-${selectedIndex}`;
-      const element = document.getElementById(elementId);
-      
-      if (element) {
-        element.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest",
-          inline: "nearest"
-        });
-      }
-    };
-    
-    // Small delay to ensure DOM is updated
-    const timeoutId = setTimeout(scrollToSelectedItem, 50);
-    return () => clearTimeout(timeoutId);
-  }, [activeMainTab, currentSelection, selectedFailToPassIndex, selectedPassToPassIndex]);
+
+    if (currentSelection === "fail_to_pass") {
+      failToPassVirtualizer.scrollToIndex(selectedFailToPassIndex, {
+        align: "center",
+        behavior: "smooth",
+      });
+    } else {
+      passToPassVirtualizer.scrollToIndex(selectedPassToPassIndex, {
+        align: "center",
+        behavior: "smooth",
+      });
+    }
+  }, [activeMainTab, currentSelection, selectedFailToPassIndex, selectedPassToPassIndex, failToPassVirtualizer, passToPassVirtualizer]);
 
   const handleSearchResultNavigation = (logType: "base" | "before" | "after" | "agent", direction: "next" | "prev") => {
     const currentResults = searchResults[logType];
@@ -1172,6 +1193,8 @@ export default function ReportCheckerPage() {
     );
   };
 
+
+
   const getInputTabs = () => [
     { key: "base" as TabKey, label: "Base" },
     { key: "before" as TabKey, label: "Before" },
@@ -1526,60 +1549,78 @@ export default function ReportCheckerPage() {
                         />
                       </div>
                     </div>
-                    <div className="flex-1 overflow-auto">
+                    <div ref={failToPassScrollRef} className="flex-1 overflow-y-auto">
                       {filteredFailToPassTests.length === 0 ? (
                         <div className="px-4 py-8 text-center text-gray-500 dark:text-gray-400 text-sm">
                           {failToPassFilter ? "No tests match the filter" : "No tests available"}
                         </div>
                       ) : (
-                        filteredFailToPassTests.map((test, index) => {
-                          const testStatus = getTestStatus(test, "f2p");
-                          const hasError = hasAnyViolations(test, "f2p");
-                          
-                          return (
-                            <div
-                              key={index}
-                              id={`fail_to_pass-item-${index}`}
-                              className={`px-4 py-1 text-sm border-b border-gray-100 dark:border-gray-600 cursor-pointer flex items-center ${
-                                hasError
-                                  ? currentSelection === "fail_to_pass" && selectedFailToPassIndex === index
-                                    ? "bg-red-100 dark:bg-red-900/40 text-red-900 dark:text-red-100 border-l-4 border-red-500"
-                                    : "bg-red-50 dark:bg-red-900/20 text-gray-700 dark:text-gray-300 hover:bg-red-100 dark:hover:bg-red-900/30"
-                                  : currentSelection === "fail_to_pass" && selectedFailToPassIndex === index
-                                    ? "bg-blue-100 dark:bg-blue-900/50 text-blue-900 dark:text-blue-100"
-                                    : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
-                              }`}
-                              onClick={() => {
-                                setCurrentSelection("fail_to_pass");
-                                setSelectedFailToPassIndex(index);
-                                searchForTest(test);
-                              }}
-                            >
-                              <span className="w-8 text-right pr-2 text-gray-400 dark:text-gray-500 flex-shrink-0 font-mono text-xs">
-                                {index + 1}
-                              </span>
-                              <span className="flex-1 truncate">{test}</span>
-                              <div className="flex items-center gap-1 ml-2 flex-shrink-0">
-                                {testStatus && (
-                                  <>
-                                    {renderStatusIcon(testStatus.base)}
-                                    {renderStatusIcon(testStatus.before)}
-                                    {renderStatusIcon(testStatus.after)}
-                                    {renderStatusIcon(testStatus.agent)}
-                                    {renderStatusIcon(testStatus.report)}
-                                  </>
-                                )}
-                                {hasError && (
-                                  <div className="w-4 h-4 flex items-center justify-center bg-red-100 dark:bg-red-900/50 rounded-full ml-1">
-                                    <svg className="w-2.5 h-2.5 text-red-600 dark:text-red-400" fill="currentColor" viewBox="0 0 20 20">
-                                      <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                                    </svg>
-                                  </div>
-                                )}
+                        <div
+                          style={{
+                            height: `${failToPassVirtualizer.getTotalSize()}px`,
+                            width: "100%",
+                            position: "relative",
+                          }}
+                        >
+                          {failToPassVirtualizer.getVirtualItems().map((virtualItem) => {
+                            const test = filteredFailToPassTests[virtualItem.index];
+                            const testStatus = getTestStatus(test, "f2p");
+                            const hasError = hasAnyViolations(test, "f2p");
+                            const isSelected = currentSelection === "fail_to_pass" && selectedFailToPassIndex === virtualItem.index;
+
+                            return (
+                              <div
+                                key={virtualItem.key as any}
+                                id={`fail_to_pass-item-${virtualItem.index}`}
+                                style={{
+                                  position: "absolute",
+                                  top: 0,
+                                  left: 0,
+                                  width: "100%",
+                                  height: `${virtualItem.size}px`,
+                                  transform: `translateY(${virtualItem.start}px)`,
+                                }}
+                                className={`px-4 py-1 text-sm border-b border-gray-100 dark:border-gray-600 cursor-pointer flex items-center ${
+                                  hasError
+                                    ? isSelected
+                                      ? "bg-red-100 dark:bg-red-900/40 text-red-900 dark:text-red-100 border-l-4 border-red-500"
+                                      : "bg-red-50 dark:bg-red-900/20 text-gray-700 dark:text-gray-300 hover:bg-red-100 dark:hover:bg-red-900/30"
+                                    : isSelected
+                                      ? "bg-blue-100 dark:bg-blue-900/50 text-blue-900 dark:text-blue-100"
+                                      : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
+                                }`}
+                                onClick={() => {
+                                  setCurrentSelection("fail_to_pass");
+                                  setSelectedFailToPassIndex(virtualItem.index);
+                                  searchForTest(test);
+                                }}
+                              >
+                                <span className="w-8 text-right pr-2 text-gray-400 dark:text-gray-500 flex-shrink-0 font-mono text-xs">
+                                  {virtualItem.index + 1}
+                                </span>
+                                <span className="flex-1 truncate">{test}</span>
+                                <div className="flex items-center gap-1 ml-2 flex-shrink-0">
+                                  {testStatus && (
+                                    <>
+                                      {renderStatusIcon(testStatus.base)}
+                                      {renderStatusIcon(testStatus.before)}
+                                      {renderStatusIcon(testStatus.after)}
+                                      {renderStatusIcon(testStatus.agent)}
+                                      {renderStatusIcon(testStatus.report)}
+                                    </>
+                                  )}
+                                  {hasError && (
+                                    <div className="w-4 h-4 flex items-center justify-center bg-red-100 dark:bg-red-900/50 rounded-full ml-1">
+                                      <svg className="w-2.5 h-2.5 text-red-600 dark:text-red-400" fill="currentColor" viewBox="0 0 20 20">
+                                        <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                                      </svg>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -1600,60 +1641,78 @@ export default function ReportCheckerPage() {
                         />
                       </div>
                     </div>
-                    <div className="flex-1 overflow-auto">
+                    <div ref={passToPassScrollRef} className="flex-1 overflow-y-auto">
                       {filteredPassToPassTests.length === 0 ? (
                         <div className="px-4 py-8 text-center text-gray-500 dark:text-gray-400 text-sm">
                           {passToPassFilter ? "No tests match the filter" : "No tests available"}
                         </div>
                       ) : (
-                        filteredPassToPassTests.map((test, index) => {
-                          const testStatus = getTestStatus(test, "p2p");
-                          const hasError = hasAnyViolations(test, "p2p");
-                          
-                          return (
-                            <div
-                              key={index}
-                              id={`pass_to_pass-item-${index}`}
-                              className={`px-4 py-1 text-sm border-b border-gray-100 dark:border-gray-600 cursor-pointer flex items-center ${
-                                hasError
-                                  ? currentSelection === "pass_to_pass" && selectedPassToPassIndex === index
-                                    ? "bg-red-100 dark:bg-red-900/40 text-red-900 dark:text-red-100 border-l-4 border-red-500"
-                                    : "bg-red-50 dark:bg-red-900/20 text-gray-700 dark:text-gray-300 hover:bg-red-100 dark:hover:bg-red-900/30"
-                                  : currentSelection === "pass_to_pass" && selectedPassToPassIndex === index
-                                    ? "bg-green-100 dark:bg-green-900/50 text-green-900 dark:text-green-100"
-                                    : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
-                              }`}
-                              onClick={() => {
-                                setCurrentSelection("pass_to_pass");
-                                setSelectedPassToPassIndex(index);
-                                searchForTest(test);
-                              }}
-                            >
-                              <span className="w-8 text-right pr-2 text-gray-400 dark:text-gray-500 flex-shrink-0 font-mono text-xs">
-                                {index + 1}
-                              </span>
-                              <span className="flex-1 truncate">{test}</span>
-                              <div className="flex items-center gap-1 ml-2 flex-shrink-0">
-                                {testStatus && (
-                                  <>
-                                    {renderStatusIcon(testStatus.base)}
-                                    {renderStatusIcon(testStatus.before)}
-                                    {renderStatusIcon(testStatus.after)}
-                                    {renderStatusIcon(testStatus.agent)}
-                                    {renderStatusIcon(testStatus.report)}
-                                  </>
-                                )}
-                                {hasError && (
-                                  <div className="w-4 h-4 flex items-center justify-center bg-red-100 dark:bg-red-900/50 rounded-full ml-1">
-                                    <svg className="w-2.5 h-2.5 text-red-600 dark:text-red-400" fill="currentColor" viewBox="0 0 20 20">
-                                      <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                                    </svg>
-                                  </div>
-                                )}
+                        <div
+                          style={{
+                            height: `${passToPassVirtualizer.getTotalSize()}px`,
+                            width: "100%",
+                            position: "relative",
+                          }}
+                        >
+                          {passToPassVirtualizer.getVirtualItems().map((virtualItem) => {
+                            const test = filteredPassToPassTests[virtualItem.index];
+                            const testStatus = getTestStatus(test, "p2p");
+                            const hasError = hasAnyViolations(test, "p2p");
+                            const isSelected = currentSelection === "pass_to_pass" && selectedPassToPassIndex === virtualItem.index;
+
+                            return (
+                              <div
+                                key={virtualItem.key as any}
+                                id={`pass_to_pass-item-${virtualItem.index}`}
+                                style={{
+                                  position: "absolute",
+                                  top: 0,
+                                  left: 0,
+                                  width: "100%",
+                                  height: `${virtualItem.size}px`,
+                                  transform: `translateY(${virtualItem.start}px)`,
+                                }}
+                                className={`px-4 py-1 text-sm border-b border-gray-100 dark:border-gray-600 cursor-pointer flex items-center ${
+                                  hasError
+                                    ? isSelected
+                                      ? "bg-red-100 dark:bg-red-900/40 text-red-900 dark:text-red-100 border-l-4 border-red-500"
+                                      : "bg-red-50 dark:bg-red-900/20 text-gray-700 dark:text-gray-300 hover:bg-red-100 dark:hover:bg-red-900/30"
+                                    : isSelected
+                                      ? "bg-green-100 dark:bg-green-900/50 text-green-900 dark:text-green-100"
+                                      : "text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
+                                }`}
+                                onClick={() => {
+                                  setCurrentSelection("pass_to_pass");
+                                  setSelectedPassToPassIndex(virtualItem.index);
+                                  searchForTest(test);
+                                }}
+                              >
+                                <span className="w-8 text-right pr-2 text-gray-400 dark:text-gray-500 flex-shrink-0 font-mono text-xs">
+                                  {virtualItem.index + 1}
+                                </span>
+                                <span className="flex-1 truncate">{test}</span>
+                                <div className="flex items-center gap-1 ml-2 flex-shrink-0">
+                                  {testStatus && (
+                                    <>
+                                      {renderStatusIcon(testStatus.base)}
+                                      {renderStatusIcon(testStatus.before)}
+                                      {renderStatusIcon(testStatus.after)}
+                                      {renderStatusIcon(testStatus.agent)}
+                                      {renderStatusIcon(testStatus.report)}
+                                    </>
+                                  )}
+                                  {hasError && (
+                                    <div className="w-4 h-4 flex items-center justify-center bg-red-100 dark:bg-red-900/50 rounded-full ml-1">
+                                      <svg className="w-2.5 h-2.5 text-red-600 dark:text-red-400" fill="currentColor" viewBox="0 0 20 20">
+                                        <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                                      </svg>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   </div>
